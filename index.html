@@ -5452,7 +5452,7 @@ function getLastShareDiagnostic(){ return lastShareDiagnostic; }
   // updated (any change is enough — it's just compared, never parsed) and
   // the app will notice on its own and offer a one-tap update instead of
   // needing manual cache-clearing steps.
-  const BUILD_VERSION = "2026-11-26.1";
+  const BUILD_VERSION = "2026-12-02.1";
   const UPDATE_CHECK_KEY = "fh_florasurvey_lastupdatecheck"; // matches this app's other fh_florasurvey_* keys
   // force=true skips the 20-min throttle and reports back what it found —
   // used by the manual "Check for updates" tap below, for when the passive
@@ -10404,6 +10404,14 @@ function getLastShareDiagnostic(){ return lastShareDiagnostic; }
       + '<button type="button" class="btn light" id="rdPickRetry" style="margin:6px 0">Find my location again</button>'
       + '<details class="rd-pick-all"><summary>Not listed? Choose from all roadsides</summary><select id="rdPickAll" style="width:100%;margin-top:6px"><option value="">Select a roadside</option>'
       + all.map(x=>'<option value="'+x.k+'">'+e(rdSiteName(x.d))+'</option>').join("") + '</select></details>'
+      + '<details class="rd-pick-all" id="rdCustBox"><summary>Road not on the list? Type its name</summary>'
+      + '<input id="rdCustName" type="text" maxlength="80" autocomplete="off" placeholder="Road name, e.g. Smith Road" style="width:100%;margin-top:6px">'
+      + '<input id="rdCustLoc" type="text" maxlength="60" autocomplete="off" placeholder="Suburb (optional)" style="width:100%;margin-top:6px">'
+      + '<label class="detail-label" for="rdCustBase" style="display:block;margin:8px 0 4px">Copy the values table from a listed roadside (optional)</label>'
+      + '<select id="rdCustBase" style="width:100%"><option value="">None, start with a blank table</option>'
+      + all.map(x=>'<option value="'+x.k+'">'+e(rdSiteName(x.d))+'</option>').join("") + '</select>'
+      + '<p class="muted" style="margin:6px 0">The RVMP, VBA and ALA rows are mapped to the listed roadsides only, so a new name starts with an empty Values and Threats table. Copy from a listed roadside only if this is another name for the same road or part of it.</p>'
+      + '<button type="button" class="btn light" id="rdCustGo">Use this name</button></details>'
       + (LIVE_CONFIGURED ? '<label class="rd-pick-live"><input type="checkbox" id="rdPickLive" checked> Start Team Sync so other assessors can join with the code</label>' : '')
       + '<button type="button" class="btn-go" id="rdPickGo" disabled><span>Confirm roadside and start</span></button>'
       + '<p class="muted" style="margin:8px 0 0">Joining a teammate? Tap Home, then Join a live survey, and enter their code. The roadside comes with it.</p>';
@@ -10412,8 +10420,16 @@ function getLastShareDiagnostic(){ return lastShareDiagnostic; }
     el.querySelector("#rdPickAll").addEventListener("change", ev=>{ const v = ev.target.value; if(v==="") return; rdPickChoose(+v, null); });
     el.querySelector("#rdPickList").addEventListener("click", ev=>{ const b = ev.target.closest("[data-k]"); if(b) rdPickChoose(+b.dataset.k, b.dataset.m==="" ? null : +b.dataset.m); });
     el.querySelector("#rdPickGo").addEventListener("click", rdPickStart);
+    el.querySelector("#rdCustGo").addEventListener("click", ()=>{
+      const nm = rdTitle(($("rdCustName").value||"")), loc = rdTitle(($("rdCustLoc").value||""));
+      if(nm.length<3){ FHKit.toast("Type the road name first"); try{ $("rdCustName").focus(); }catch(e){} return; }
+      const b = $("rdCustBase").value;
+      rdPickSel = { custom:{ name:nm, loc, base: b==="" ? -1 : +b } };
+      rdPickStart();
+    });
     rdPickLocate();
   }
+  function rdTitle(t){ return String(t||"").replace(/\s+/g," ").trim().replace(/(^|[\s\-(\/'])([a-z])/g,(m0,a,b)=>a+b.toUpperCase()); }
   function rdPickChoose(k, m){
     rdPickSel = { i:k, m:m };
     document.querySelectorAll("#rdPickList [data-k]").forEach(b=>{ const on = +b.dataset.k===k; b.classList.toggle("on", on); b.setAttribute("aria-checked", on?"true":"false"); });
@@ -10436,11 +10452,16 @@ function getLastShareDiagnostic(){ return lastShareDiagnostic; }
     }, ()=>{ if(msg) msg.textContent = "Couldn't get your location. Choose the roadside from the list, or try again."; }, { enableHighAccuracy:true, timeout:20000, maximumAge:30000 });
   }
   async function rdPickStart(){
-    if(!rdPickSel || !RVMP_ROADS[rdPickSel.i]) { FHKit.toast("Choose the roadside first"); return; }
+    const sel = rdPickSel, cu = sel && sel.custom;
+    if(!sel || (!cu && !RVMP_ROADS[sel.i])) { FHKit.toast("Choose the roadside first"); return; }
     if(!requireName(()=>rdPickStart())) return;     // your name goes on the survey and the Team Sync record
-    const d = RVMP_ROADS[rdPickSel.i], name = rdSiteName(d);
+    const base = cu ? (cu.base>=0 ? RVMP_ROADS[cu.base] : null) : null;
+    const d = cu ? base : RVMP_ROADS[sel.i];
+    const name = cu ? (cu.name + (cu.loc ? " - "+cu.loc : "")) : rdSiteName(d);
+    if(cu && !(await rdConfirmCustom(cu, name))) return;
     if(!($("date").value||"").trim()) $("date").value = FHKit.today();
     const date = $("date").value;
+    const begin = ()=> rdPickBegin(d, name, cu ? {} : null);
     // A Team Sync survey already running for this roadside today: offer to join it instead of starting a second one.
     if(LIVE_CONFIGURED && navigator.onLine){
       const go = $("rdPickGo"); if(go) go.disabled = true;
@@ -10448,9 +10469,34 @@ function getLastShareDiagnostic(){ return lastShareDiagnostic; }
       try{ await ensureAuth(); found = (await FHKit.live.fsFindSurveys(FIREBASE_CONFIG.projectId, live.idToken, name, date)) || []; }catch(e){ found = []; }
       if(go) go.disabled = false;
       found = found.filter(x=>x && x._id && (x.type==="roadside" || !x.type));
-      if(found.length){ rdOfferJoin(found[0], ()=>rdPickBegin(d, name)); return; }
+      if(found.length){ rdOfferJoin(found[0], begin); return; }
     }
-    rdPickBegin(d, name);
+    begin();
+  }
+  // A typed name: show it back (it cannot be edited once the survey starts) and point out a listed roadside it may be.
+  function rdConfirmCustom(cu, name){
+    return new Promise(resolve=>{
+      if(document.getElementById("fhRdCust")) return resolve(false);
+      const e = FHKit.esc, wrap = document.createElement("div");
+      const mi = cu.base>=0 ? -1 : rvmpMatchName(cu.name);
+      wrap.id = "fhRdCust"; wrap.className = "name-ask confirm";
+      wrap.innerHTML = '<div class="name-ask-card notice-card" role="alertdialog" aria-labelledby="fhRdCustT"><b id="fhRdCustT">Confirm the roadside name</b>'
+        + '<p><b>'+e(name)+'</b></p>'
+        + '<p>This is not in the RVMP list'+(cu.base>=0 ? ', so the values table is copied from '+e(rdSiteName(RVMP_ROADS[cu.base]))+'.' : ', so the values table starts empty and you add the rows.')+' The name is used for the survey, the Team Sync code and the OneDrive folder, and cannot be changed after you start.</p>'
+        + (mi>=0 ? '<p><b>A listed roadside has a similar name: '+e(rdSiteName(RVMP_ROADS[mi]))+'.</b> Use it if this is the same road, so its data loads.</p>' : '')
+        + '<div class="name-ask-btns"><button type="button" class="btn light" data-c="edit">Edit name</button>'
+        + (mi>=0 ? '<button type="button" class="btn light" data-c="listed">Use listed roadside</button>' : '')
+        + '<button type="button" class="btn" data-c="ok">Confirm and start</button></div></div>';
+      document.body.appendChild(wrap);
+      wrap.addEventListener("click", ev=>{
+        const b = ev.target.closest("[data-c]"); if(!b) return;
+        wrap.remove();
+        if(b.dataset.c==="ok") return resolve(true);
+        if(b.dataset.c==="listed"){ rdPickChoose(mi, null); rdPickStart(); }
+        else { try{ $("rdCustName").focus(); }catch(e){} }
+        resolve(false);
+      });
+    });
   }
   function rdOfferJoin(sv, startOwn){
     if(document.getElementById("fhRdJoin")) return;
@@ -10467,14 +10513,22 @@ function getLastShareDiagnostic(){ return lastShareDiagnostic; }
       else startOwn();
     });
   }
-  function rdPickBegin(d, name){
+  function rdPickBegin(d, name, custom){
     $("site").value = name;
-    roadside.rvmpId = d.id;            // so the name check after start does not ask again
+    roadside.rvmpId = d ? d.id : "-";   // so the name check after start does not ask again
     startSurvey();
     if(!surveyStarted) return;
-    const k = RVMP_ROADS.indexOf(d), s0 = $("rdRvmp"); if(s0) s0.value = String(k);
-    roadside.rvmpId = "";
-    loadRvmp(d, rdPickSel ? rdPickSel.m : undefined);
+    if(d){
+      const k = RVMP_ROADS.indexOf(d), s0 = $("rdRvmp"); if(s0) s0.value = String(k);
+      roadside.rvmpId = "";
+      loadRvmp(d, custom ? undefined : (rdPickSel ? rdPickSel.m : undefined), !!custom);
+    } else {
+      roadside.rvmpId = "";
+      if(!(roadside.values||[]).length) roadside.values = [blankValue()];
+      renderRoadside(); autosave(); liveSyncRoadside();
+      const info = $("rdRvmpInfo"); if(info) info.textContent = "This road is not in the RVMP list, so there are no pre-loaded values. Add the values by hand.";
+      FHKit.toast("Started "+name);
+    }
     const lv = $("rdPickLive");
     if(lv && lv.checked) setTimeout(()=>{ try{ startLive(); }catch(e){} }, 300);
   }
@@ -10882,8 +10936,8 @@ function getLastShareDiagnostic(){ return lastShareDiagnostic; }
     (d.flora||[]).forEach(f=> out.push({ value:"Threatened flora: "+f.common+" ("+f.sci+"), "+rvmpStatus(f.st)+(f.poss?" - possible":"")+". Source: "+f.src, zones:f.all?WHOLE:zs(f.z) }));
     return out;
   }
-  async function loadRvmp(d, dist){
-    if(!requireName(()=>loadRvmp(d, dist))) return;
+  async function loadRvmp(d, dist, keepName){
+    if(!requireName(()=>loadRvmp(d, dist, keepName))) return;
     // Rows already in the table keep their edits. RVMP rows get a code worked out from their content, so
     // a second phone loading the same roadside produces the same rows instead of doubled ones.
     const hash = t=>{ let h = 5381; for(let i=0;i<t.length;i++) h = ((h<<5)+h+t.charCodeAt(i))>>>0; return h.toString(36).toUpperCase(); };
@@ -10900,10 +10954,10 @@ function getLastShareDiagnostic(){ return lastShareDiagnostic; }
     }).filter(Boolean);
     roadside.values = keep.concat(fresh); if(!roadside.values.length) roadside.values.push(blankValue());
     // The survey name follows the confirmed roadside (not while Team Sync is on, so teammates stay matched).
-    if(!live.active && rdSiteName(d) !== ($("site").value||"").trim()) $("site").value = rdSiteName(d);
+    if(!keepName && !live.active && rdSiteName(d) !== ($("site").value||"").trim()) $("site").value = rdSiteName(d);
     roadside.rvmpId = d.id; roadside.rvmpName = d.name+(d.loc?" - "+d.loc:""); roadside.rvmpConfirmed = new Date().toISOString();
     if(!(roadside.commentary||"").trim()){
-      roadside.commentary = "RVMP data for "+d.name+(d.loc?" ("+d.loc+")":"")+": "+d.cat+(d.own?". Ownership: "+d.own:"")+". "+d.n+" mapped zone"+(d.n===1?"":"s")+" ("+d.zones[0].c+(d.n>1?" to "+d.zones[d.n-1].c:"")+"), "+d.ha+" ha.";
+      roadside.commentary = (keepName ? "Not listed in the RVMP data under this name. Values copied from the RVMP record for "+d.name+(d.loc?" ("+d.loc+")":"")+" at the assessor's choice. " : "")+"RVMP data for "+d.name+(d.loc?" ("+d.loc+")":"")+": "+d.cat+(d.own?". Ownership: "+d.own:"")+". "+d.n+" mapped zone"+(d.n===1?"":"s")+" ("+d.zones[0].c+(d.n>1?" to "+d.zones[d.n-1].c:"")+"), "+d.ha+" ha.";
     }
     let added = 0;
     const total = d.zones.length, zs = (list, all) => (all || !list.length || list.length>=total) ? WHOLE : list.join(", ");

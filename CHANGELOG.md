@@ -1,3 +1,9 @@
+## 2026-12-02.1 - Roadside not on the list
+
+- The roadside chooser has a new "Road not on the list? Type its name" section: road name, optional suburb, and an optional "Copy the values table from a listed roadside".
+- A confirm step shows the exact name before the survey starts, because it can't be changed afterwards. If a listed roadside has a similar name, it offers to use that one instead so its RVMP, VBA and ALA data loads.
+- With no copy chosen, the Values and Threats table starts empty and the zone box is a plain text box. The species list, photos, Team Sync, OneDrive, Excel and PDF export all work as for a listed roadside.
+
 ## 2026-11-26.1 - iPhone saving error and old survey reappearing
 
 - Fixed the red "This survey stopped saving on this device ... database connection is closing" banner on iPhone Safari. Safari closes the phone's storage when the page is in the background. The app now reopens it and retries the save, for both survey data and photos.
